@@ -101,6 +101,8 @@ export function portal(model, directory) {
       if (request.method === 'POST') {
         const operation = url.pathname.match(/^\/api\/actions\/([a-z]+)$/u);
         must(operation, 'missing', '没有这个办理地址', 404);
+        must(['advance', 'adjust', 'book', 'move', 'cancel', 'arrive', 'call', 'finish']
+          .includes(operation[1]), 'missing_action', '没有这样的操作', 404);
         const input = await payload(request);
         const result = model.submit(operation[1], request.headers['x-operation'], input);
         return json(response, result.reused ? 200 : 201, result);

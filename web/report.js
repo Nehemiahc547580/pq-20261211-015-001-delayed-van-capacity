@@ -9,7 +9,8 @@ function totals(window) {
 
 function description(window) {
   return p('未签到 ' + window.booked + ' · 等候 ' + window.queued +
-    ' · 办理中 ' + window.called + ' · 办结 ' + window.served);
+    ' · 办理中 ' + window.called + ' · 办结 ' + window.served +
+    (window.blocked ? ' · 满额受阻 ' + window.blocked : ''), window.blocked ? {'data-blocked-count': window.blocked} : {});
 }
 
 function changes(data) {
@@ -18,7 +19,11 @@ function changes(data) {
   const rows = el('ol', {class: 'timeline'});
   for (const item of data.events) {
     const reference = item.number ? ' · ' + item.number + ' 号' : '';
-    rows.append(el('li', {}, p(hour(item.at) + ' · ' + item.label + reference)));
+    const detail = item.detail ? ' · ' + hour(item.detail.from) + ' 顺延至 ' + hour(item.detail.to) +
+      ' · 容量 ' + item.detail.baseLimit + ' 调至 ' + item.detail.limit : '';
+    const blocked = item.blocked ? ' · 受阻原卡' : '';
+    rows.append(el('li', {}, p(hour(item.at) + ' · ' + item.label + detail + reference + blocked,
+      item.kind === 'adjust' ? {'data-adjust-event': true} : {})));
   }
   return [counters, rows.children.length ? rows : p('这段时间没有办理记录。')];
 }
@@ -35,7 +40,12 @@ export async function report(host, site, signal) {
     const result = await call('report/' + site.id, {signal});
     if (signal.aborted) return;
     records.replaceChildren(p('统计时点 ' + hour(result.now)),
-      ...result.slots.map(item => panel(h(3, item.label), totals(item), description(item),
+      ...result.slots.map(item => panel(
+        h(3, item.label + (item.adjusted ? '（已顺延）' : ''), item.adjusted ? {'data-adjusted-slot': item.id} : {}),
+        item.adjusted ? p('原计划 ' + hour(item.origin.start) + '–' + hour(item.origin.end) + ' · 原容量 ' + item.origin.limit,
+          {class: 'muted'}) : '',
+        p('现行容量 ' + item.capacity, {class: 'muted'}),
+        totals(item), description(item),
         p('取消 ' + item.cancelled + ' · 过期 ' + item.expired, {class: 'muted'}),
         group(button('只查此班记录', () => choose(item, result.now), {'data-report-slot': item.id})))));
   }

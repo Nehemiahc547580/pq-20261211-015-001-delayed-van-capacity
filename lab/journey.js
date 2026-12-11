@@ -59,14 +59,14 @@ async function lostArrival(page) {
   return restored.ticket;
 }
 
-async function downloadReport(page) {
+async function downloadReport(page, filename) {
   const trigger = page.waitForEvent('download');
   await page.getByRole('link', {name: '下载本班小结'}).click();
   const file = await trigger;
   const input = await file.createReadStream();
   const parts = [];
   for await (const piece of input) parts.push(piece);
-  assert.equal(file.suggestedFilename(), 'grove-c.txt');
+  assert.equal(file.suggestedFilename(), filename);
   return Buffer.concat(parts).toString('utf8');
 }
 
@@ -77,6 +77,30 @@ async function takeOther(client, origin) {
   });
   assert.equal(response.status(), 201);
   return (await response.json()).ticket;
+}
+
+async function delayAndShrink(page) {
+  await page.getByRole('button', {name: '现场工作台'}).click();
+  await marked(page, 'adjust', 'grove').waitFor();
+  await marked(page, 'adjust-submit').waitFor();
+  const box = marked(page, 'adjust', 'grove');
+  await box.getByLabel('调整班次').selectOption('grove-d');
+  await box.getByLabel('顺延开始时刻').fill('09:25');
+  await box.getByLabel('顺延结束时刻').fill('09:55');
+  await box.getByLabel('压缩后接待上限').fill('0');
+  const response = await result(page, 'adjust', marked(page, 'adjust-submit'));
+  assert.equal(response.ticket.limit, 0);
+  assert.deepEqual([response.ticket.start, response.ticket.end], [565, 595]);
+  assert.equal(response.ticket.checked, 0);
+  assert.equal(response.ticket.blocked, 1);
+}
+
+async function openSummary(page, site) {
+  await page.getByRole('button', {name: '现场工作台'}).click();
+  await marked(page, 'desk', site).waitFor();
+  await tap(page, 'report');
+  await marked(page, 'adjusted-slot', 'grove-d').waitFor();
+  await tap(page, 'report-slot', 'grove-d');
 }
 
 export async function walk(page, monitor, origin) {
@@ -117,6 +141,26 @@ export async function walk(page, monitor, origin) {
   const second = (await result(page, 'arrive', marked(page, 'assist-arrive'))).ticket;
   assert.equal(second.number, 2);
 
+  const third = (await page.request.post(origin + '/api/actions/book', {
+    headers: {'x-operation': 'third-grove-d-rider'}, data: {role: 'rider', slot: 'grove-d'},
+  }).then(async reply => {
+    if (reply.status() !== 201) console.log('third booking failed', reply.status(), await reply.text());
+    assert.equal(reply.status(), 201);
+    return (await reply.json()).ticket;
+  }));
+  await delayAndShrink(page);
+  await page.getByLabel('推进演示时钟').fill('09:15');
+  await result(page, 'advance', marked(page, 'clock'));
+  await retrieve(page, third.key);
+  await marked(page, 'blocked-note').waitFor();
+  const blockedCard = /^[a-f0-9]{16}$/u.test(await marked(page, 'code', third.key).textContent());
+  const denied = await page.request.post(origin + '/api/actions/arrive', {
+    headers: {'x-operation': 'blocked-arrival-shift-full'},
+    data: {key: third.key, revision: 1, station: 'grove'},
+  });
+  assert.equal(denied.status(), 409);
+  assert.equal((await denied.json()).code, 'shift_full');
+
   monitor.boundary('queue');
   await page.getByRole('button', {name: '现场工作台'}).click();
   await marked(page, 'call', '2').waitFor();
@@ -127,18 +171,47 @@ export async function walk(page, monitor, origin) {
   assert.equal(ended.state, 'served');
   assert.equal(await marked(page, 'call', '2').isEnabled(), true);
 
+  await page.getByRole('button', {name: '找回预约卡'}).click();
+  await page.getByLabel('到场代码').fill(third.key);
+  await page.getByRole('button', {name: '查找预约'}).click();
+  await marked(page, 'code', third.key).waitFor();
+  await tap(page, 'move');
+  await marked(page, 'calendar', 'grove').waitFor();
+  await page.getByLabel('选择其他服务点').selectOption('hall');
+  await marked(page, 'calendar', 'hall').waitFor();
+  await marked(page, 'slot', 'hall-d').waitFor();
+  const rescued = await result(page, 'move', marked(page, 'slot', 'hall-d'));
+  assert.equal(rescued.ticket.slot, 'hall-d');
+  assert.equal(rescued.ticket.blocked, false);
+  monitor.boundary('history');
+  await tap(page, 'history', third.key);
+  await marked(page, 'history-event', 'block').waitFor();
+  await page.getByRole('button', {name: '返回预约卡'}).click();
+  await marked(page, 'code', third.key).waitFor();
+
   monitor.boundary('summary');
+  await openSummary(page, 'grove');
+  const groveSheet = await downloadReport(page, 'grove-d.txt');
+  assert.match(groveSheet, /顺延后 09:25–09:55 · 现行容量 0/u);
+  assert.match(groveSheet, /顺延缩容/u);
+  assert.match(groveSheet, /受阻原卡/u);
+  await page.getByRole('button', {name: '现场工作台'}).click();
+  await page.getByLabel('当前服务点').selectOption('hall');
+  await marked(page, 'desk', 'hall').waitFor();
   await tap(page, 'report');
-  await tap(page, 'report-slot', 'grove-c');
-  const output = await downloadReport(page);
-  assert.match(output, /改签转入 1/u);
-  assert.match(output, /办结 1/u);
+  await tap(page, 'report-slot', 'hall-d');
+  const hallSheet = await downloadReport(page, 'hall-d.txt');
+  assert.match(hallSheet, /改签转入 1/u);
 
   monitor.boundary('history');
   await retrieve(page, moved.key);
   await tap(page, 'history', moved.key);
   await marked(page, 'history-event', 'finish').waitFor();
   const actions = await page.locator('[data-history-event]').allTextContents();
-  return {initial, end: await monitor.metrics(), requests: monitor.rows(),
-    result: {competition, actions, first: first.number, second: second.number, stage: ended.state, summary: output}};
+  const end = await monitor.metrics();
+  assert.equal(end.display.viewport, end.display.content);
+  assert.equal(end.display.content, 388);
+  return {initial, end, requests: monitor.rows(),
+    result: {competition, actions, first: first.number, second: second.number, stage: ended.state,
+      blocked: blockedCard, rescue: rescued.ticket.slot, groveSheet, hallSheet}};
 }

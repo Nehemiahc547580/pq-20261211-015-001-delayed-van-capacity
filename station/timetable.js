@@ -23,11 +23,7 @@ export const slots = [
   shift('hall-d', 'hall', 570, 2, ['driver', 'parcel', 'rider']),
 ];
 
-export const forms = {
-  site: places,
-  slot: slots,
-  occupation: Object.keys(occupations),
-};
+const adjustments = new Map();
 
 export function findStation(id) {
   return places.find(object => object.id === id);
@@ -36,6 +32,46 @@ export function findStation(id) {
 export function findSlot(id) {
   return slots.find(object => object.id === id);
 }
+
+const baseline = slots.map(item => ({...item}));
+
+export function applyAdjust(plan) {
+  const base = slots.find(object => object.id === plan.id);
+  if (!base) throw new Error('没有此预约时段');
+  if (!adjustments.has(plan.id)) adjustments.set(plan.id, {start: base.start, end: base.end, limit: base.limit});
+  const current = adjustments.get(plan.id);
+  current.adjustedAt = plan.at ?? current.adjustedAt ?? plan.start;
+  Object.assign(base, {start: plan.start, end: plan.end, limit: plan.limit, adjusted: true});
+  return base;
+}
+
+export function originalSlot(id) {
+  return adjustments.get(id) ?? null;
+}
+
+export function resetTimetable() {
+  for (const [id, origin] of adjustments) {
+    const base = slots.find(object => object.id === id);
+    Object.assign(base, origin, {adjusted: false});
+  }
+  adjustments.clear();
+}
+
+export function seedTimetable() {
+  for (const item of baseline) {
+    const base = slots.find(object => object.id === item.id);
+    const {adjusted: dropped, ...origin} = item;
+    Object.assign(base, origin);
+    delete base.adjusted;
+  }
+  adjustments.clear();
+}
+
+export const forms = {
+  site: places,
+  slot: slots,
+  occupation: Object.keys(occupations),
+};
 
 export function time(minute) {
   return String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0');

@@ -19,12 +19,17 @@ export function assist(host, place, signal, send, back) {
     const same = ticket.place.id === place.id;
     const note = same ? '到场站点与预约一致。' : '此票应在 ' + ticket.place.name + ' 签到。';
     const timing = rule.opens === undefined ? '' : '签到窗口 ' + hour(rule.opens) + '–' + hour(rule.until);
-    const status = ticket.number ? '号码 ' + ticket.number + ' · ' + labels[ticket.state] : labels[ticket.state];
-    const working = panel(h(3, status, {'data-assist-state': ticket.state}),
-      p(note), p(ticket.time + ' · ' + ticket.roleName),
+    const blocked = rule.blocked === true;
+    const status = ticket.number ? '号码 ' + ticket.number + ' · ' + labels[ticket.state]
+      : blocked ? '名额缩减受阻 · ' + labels[ticket.state] : labels[ticket.state];
+    const working = panel(h(3, status, {'data-assist-state': blocked ? 'blocked' : ticket.state}),
+      p(note), p(ticket.time + (ticket.adjusted ? '（已顺延）' : '') + ' · ' + ticket.roleName),
       p(timing, {class: 'muted'}));
+    if (blocked) {
+      working.append(p('本班仍在超额过渡中，此卡保留改约或取消资格，不会按爽约作废。', {'data-blocked': true, class: 'muted'}));
+    }
     if (same && rule.allowed) {
-      working.append(group(button('为此票签到', () => send('arrive',
+      working.append(group(button(blocked ? '实席已腾出，为此票签到' : '为此票签到', () => send('arrive',
         {key: ticket.key, station: place.id, revision: ticket.revision}, () => look(ticket.key)),
       {'data-assist-arrive': true})));
     }

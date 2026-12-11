@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {web} from './harness.js';
+import {resetTimetable} from '../station/timetable.js';
+
+test('the adjust action is idempotent over x-operation and guards the fixed hall point over HTTP', async t => {
+  t.after(resetTimetable);
+  const {submit, read} = await web(t);
+  const booked = await submit('book', {role: 'parcel', slot: 'grove-b'});
+  assert.equal(booked.status, 201);
+  const plan = {slot: 'grove-b', start: 500, end: 530, limit: 0};
+  const first = await submit('adjust', plan, 'http-adjust-grove-b');
+  assert.equal(first.status, 201);
+  assert.equal(first.value.ticket.blocked, 1);
+  assert.equal(first.value.ticket.checked, 0);
+  const replay = await submit('adjust', plan, 'http-adjust-grove-b');
+  assert.equal(replay.status, 200);
+  assert.equal(replay.value.reused, true);
+  assert.deepEqual(replay.value.ticket, first.value.ticket);
+  const conflicting = await submit('adjust', {...plan, limit: 1}, 'http-adjust-grove-b');
+  assert.equal(conflicting.value.code, 'different_request');
+  const hall = await submit('adjust', {slot: 'hall-a', start: 500, end: 530, limit: 1}, 'http-adjust-hall-blocked');
+  assert.equal(hall.status, 422);
+  assert.equal(hall.value.code, 'fixed_station');
+  const register = await read('/api/report/grove');
+  const row = register.value.slots.find(item => item.id === 'grove-b');
+  assert.equal(row.capacity, 0);
+  assert.equal(row.blocked, 1);
+  assert.equal(row.available, 0);
+  assert.equal(row.adjusted, true);
+  const ticket = await read('/api/ticket/' + booked.value.ticket.key);
+  assert.equal(ticket.value.blocked, true);
+  assert.equal(ticket.value.adjusted, true);
+  const arrival = await read('/api/ticket/' + booked.value.ticket.key + '/arrival');
+  assert.equal(arrival.value.arrival.blocked, true);
+  assert.equal(arrival.value.arrival.allowed, false);
+});

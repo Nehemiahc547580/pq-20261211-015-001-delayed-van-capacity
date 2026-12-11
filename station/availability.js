@@ -1,4 +1,5 @@
 import {slots, places, occupations, findStation, findSlot, span} from './timetable.js';
+import {effectiveOccupancy} from './adjust.js';
 
 export class Decision extends Error {
   constructor(code, message, status = 409, details = {}) {
@@ -36,12 +37,11 @@ export function minute(value, label = '时刻') {
 }
 
 export function quote(spec, bookings, now, role) {
-  const taken = bookings.filter(item => item.slot === spec.id &&
-    !['cancelled', 'expired'].includes(item.stage) && !(item.stage === 'booked' && now > spec.end)).length;
+  const taken = effectiveOccupancy(bookings, spec.id, now);
   const reasons = spec.start <= now ? 'closed' : !spec.group.includes(role) ? 'role' :
     taken >= spec.limit ? 'full' : null;
   return {id: spec.id, label: span(spec), starts: spec.start, ends: spec.end,
-    canBook: reasons === null, reason: reasons};
+    canBook: reasons === null, reason: reasons, adjusted: spec.adjusted === true};
 }
 
 export function openSlot(id, role, bookings, now) {

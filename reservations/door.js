@@ -1,4 +1,5 @@
 import {must, slot, station} from '../station/availability.js';
+import {checkInCount, effectiveOccupancy} from '../station/adjust.js';
 import {arrivalLead, ensureCurrent, observed} from './ticket.js';
 
 const states = {arrive: 'queued', call: 'called', finish: 'served'};
@@ -32,6 +33,15 @@ export function enter(ticket, operation, input, all, now) {
     must(current === 'booked', current === 'expired' ? 'expired' : 'bad_stage', '当前预约无法签到');
     must(now >= spec.start - arrivalLead, 'too_early', '可在预约开始前十分钟签到', 409,
       {opens: spec.start - arrivalLead});
+    must(now <= spec.end, 'window_closed', '该班签到时段已结束', 409, {until: spec.end});
+    const checked = checkInCount(all, spec.id);
+    must(checked < spec.limit, 'shift_full', '本班现场名额已满，请稍后再试或改约其他班次', 409,
+      {capacity: spec.limit, checked});
+    if (ticket.blocked) {
+      must(effectiveOccupancy(all, spec.id, now) <= spec.limit, 'shift_full',
+        '本班仍在超额过渡中，请待有持票人取消或改走腾出实席后再签到', 409,
+        {capacity: spec.limit, checked});
+    }
     number = (rows.at(-1)?.number ?? 0) + 1;
   } else if (operation === 'call') {
     must(current === 'queued', 'bad_stage', '只可叫号等待中的预约');
@@ -41,6 +51,7 @@ export function enter(ticket, operation, input, all, now) {
   } else {
     must(current === 'called', 'bad_stage', '该号码尚未进入办理');
   }
-  return {...ticket, stage: states[operation], number, revision: ticket.revision + 1,
+  return {...ticket, stage: states[operation], blocked: operation === 'arrive' ? false : (ticket.blocked ?? false),
+    number, revision: ticket.revision + 1,
     events: [...ticket.events, {kind: operation, at: now, slot: ticket.slot, number}]};
 }

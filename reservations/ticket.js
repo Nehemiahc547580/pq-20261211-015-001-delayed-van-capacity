@@ -5,7 +5,7 @@ import {findStation, occupations, span} from '../station/timetable.js';
 export {arrivalLead} from '../station/timing.js';
 
 export function observed(ticket, now) {
-  if (ticket.stage === 'booked' && now > slot(ticket.slot).end) return 'expired';
+  if (ticket.stage === 'booked' && !ticket.blocked && now > slot(ticket.slot).end) return 'expired';
   return ticket.stage;
 }
 
@@ -31,15 +31,18 @@ export function change(ticket, kind, input, all, now) {
   ensureCurrent(ticket, input.revision);
   const state = observed(ticket, now);
   must(state === 'booked', state === 'expired' ? 'expired' : 'already_arrived',
-    '只能变更尚未到场的有效预约');
+    ticket.blocked ? '名额缩减后只能改约其他班次或取消' : '只能变更尚未到场的有效预约');
   let chosen = ticket.slot;
   if (kind === 'move') {
     const next = slot(input.slot);
     must(next.id !== ticket.slot, 'unchanged_slot', '正在使用该时段');
     chosen = openSlot(next.id, ticket.role, all, now).id;
   }
-  return {...ticket, slot: chosen, stage: kind === 'cancel' ? 'cancelled' : state, revision: ticket.revision + 1,
-    events: [...ticket.events, {kind, at: now, slot: chosen, from: ticket.slot}]};
+  const moved = kind === 'move';
+  return {...ticket, slot: chosen, stage: kind === 'cancel' ? 'cancelled' : state,
+    blocked: moved || kind === 'cancel' ? false : ticket.blocked ?? false, revision: ticket.revision + 1,
+    events: [...ticket.events, {kind, at: now, slot: chosen, from: ticket.slot,
+      blocked: ticket.blocked ?? false}]};
 }
 
 export function present(ticket, now) {
@@ -47,8 +50,9 @@ export function present(ticket, now) {
   const place = findStation(spec.station);
   const result = {
     key: ticket.key, place, slot: spec.id, time: span(spec), start: spec.start, end: spec.end,
-    role: ticket.role, roleName: occupations[ticket.role], revision: ticket.revision,
-    state: observed(ticket, now), number: ticket.number, now,
+    capacity: spec.limit, role: ticket.role, roleName: occupations[ticket.role], revision: ticket.revision,
+    state: observed(ticket, now), blocked: ticket.blocked === true, adjusted: spec.adjusted === true,
+    number: ticket.number, now,
   };
   return result;
 }

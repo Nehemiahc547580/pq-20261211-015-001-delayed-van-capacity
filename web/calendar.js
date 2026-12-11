@@ -44,7 +44,9 @@ export function selector(host, settings, choose) {
           await choose(entry.id, role.value, () => load(newest));
           if (!signal.aborted && control.isConnected) control.disabled = false;
         }, {'data-slot': entry.id, disabled: active || !entry.canBook});
-        return el('li', {class: 'panel'}, h(3, entry.label), p(text, {class: 'muted'}), group(control));
+        return el('li', {class: 'panel'},
+          h(3, entry.label + (entry.adjusted ? '（已顺延）' : ''), entry.adjusted ? {'data-adjusted-slot': entry.id} : {}),
+          p(text, {class: 'muted'}), group(control));
       });
       busy.replaceChildren(p(data.place.note), p('查询时间 ' + hour(data.now), {class: 'muted'}),
         cards.length ? el('ul', {class: 'timeline'}, ...cards) : p('没有落在可赴时间内的班次。'));

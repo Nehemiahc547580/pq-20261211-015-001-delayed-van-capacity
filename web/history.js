@@ -2,7 +2,7 @@ import {call} from './api.js';
 import {button, el, group, h, hour, p, panel} from './parts.js';
 
 const events = {book: '取得预约', move: '改签到新班', cancel: '撤销预约',
-  arrive: '到场签到', call: '开始受理', finish: '现场办结'};
+  arrive: '到场签到', call: '开始受理', finish: '现场办结', block: '缩容满额受阻'};
 
 export async function history(host, key, signal, back) {
   const entries = await call('ticket/' + key + '/history', {signal});

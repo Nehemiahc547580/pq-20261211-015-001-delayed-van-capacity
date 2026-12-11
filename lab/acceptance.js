@@ -27,6 +27,9 @@ async function visit(variant) {
     const buckets = phases(happened.requests);
     assert.deepEqual(errors, []);
     for (const category of ['capacity', 'ticket', 'queue', 'history']) assert.equal(buckets.entry[category], undefined);
+    const entryRequests = happened.requests.filter(row => row.phase === 'entry').map(row => row.path);
+    assert.ok(entryRequests.every(path => !/^\/api\/(slots|ticket|desk|report)\//u.test(path)),
+      '首屏不得提前请求班次、票证、队列或小结接口');
     assert.ok(happened.requests.filter(row => row.phase === 'choice' && row.category === 'capacity')
       .every(row => row.path === '/api/slots/grove'));
     assert.ok(happened.requests.find(row => row.phase === 'history' && row.category === 'history' && row.status === 200));
@@ -42,7 +45,7 @@ async function visit(variant) {
       }
     }
     return {outcome: happened.result, buckets, layout, initial: happened.initial,
-      runtime: happened.end.values, waterfall: waterfall(happened.requests)};
+      finish: happened.end.display, runtime: happened.end.values, waterfall: waterfall(happened.requests)};
   } finally {
     await context.close();
     await new Promise((resolve, reject) => service.close(error => error ? reject(error) : resolve()));
@@ -55,6 +58,12 @@ try {
   const split = await visit('split');
   assert.deepEqual(split.outcome, single.outcome);
   assert.ok(split.buckets.entry.script.wire < single.buckets.entry.script.wire * .7);
+  assert.ok(split.buckets.entry.script.wire <= 10500, '拆包首屏脚本不得超过 10500 字节');
+  for (const variant of [single, split]) {
+    assert.equal(variant.finish.content, 388);
+    assert.equal(variant.finish.viewport, variant.finish.content);
+    assert.ok(variant.layout <= .1);
+  }
   const output = {chromium: browser.version(), standard, single, split};
   if (process.env.VISIT_REPORT) {
     const where = resolve(process.env.VISIT_REPORT);

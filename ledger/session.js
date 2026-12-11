@@ -1,6 +1,7 @@
 import {DatabaseSync} from 'node:sqlite';
-import {initialTime} from '../station/timetable.js';
+import {initialTime, applyAdjust, seedTimetable} from '../station/timetable.js';
 import {board, minute, must, showOptions} from '../station/availability.js';
+import {adjustShift, checkInCount, effectiveOccupancy} from '../station/adjust.js';
 import {booking, change, history, present, tracking} from '../reservations/ticket.js';
 import {enter, queue} from '../reservations/door.js';
 import {register, brief} from '../station/report.js';
@@ -16,6 +17,7 @@ function canonical(value) {
 const parse = row => JSON.parse(row.value);
 
 export function visits(path) {
+  seedTimetable();
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode=WAL;
@@ -23,6 +25,7 @@ export function visits(path) {
     CREATE TABLE IF NOT EXISTS clock (id INTEGER PRIMARY KEY, minute INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS tickets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, input TEXT NOT NULL, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS adjustments (slot TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
   db.prepare('INSERT OR IGNORE INTO clock VALUES (1,?)').run(initialTime);
   const moment = db.prepare('SELECT minute FROM clock WHERE id=1');
@@ -33,7 +36,13 @@ export function visits(path) {
   const append = db.prepare('INSERT INTO tickets VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   const received = db.prepare('SELECT input,value FROM messages WHERE id=?');
   const save = db.prepare('INSERT INTO messages VALUES (?,?,?)');
+  const loadAdjustments = db.prepare('SELECT value FROM adjustments');
+  const upsertAdjustment = db.prepare('INSERT INTO adjustments VALUES (?,?) ON CONFLICT(slot) DO UPDATE SET value=excluded.value');
   const tickets = () => all.all().map(parse);
+  for (const row of loadAdjustments.all()) {
+    const plan = parse(row);
+    applyAdjust(plan);
+  }
 
   function ticket(key) {
     const row = find.get(tracking(key));
@@ -59,6 +68,28 @@ export function visits(path) {
         const next = minute(input.minute);
         must(next > active, 'clock_reverse', '演示时间只能向后推进');
         moveClock.run(next);
+      } else if (command === 'adjust') {
+        const held = tickets();
+        const {spec, origin, checked} = adjustShift(input, held, active);
+        const plan = {id: spec.id, start: spec.start, end: spec.end, limit: spec.limit, at: active};
+        upsertAdjustment.run(spec.id, JSON.stringify(plan));
+        applyAdjust(plan);
+        const holders = held.filter(item => item.slot === spec.id && item.stage === 'booked');
+        const seatsForBooked = Math.max(0, spec.limit - checked);
+        const blockedCount = Math.max(0, holders.length - seatsForBooked);
+        const keepBlocked = new Set(holders.slice(holders.length - blockedCount).map(item => item.key));
+        for (const item of holders) {
+          const shouldBlock = keepBlocked.has(item.key);
+          if (item.blocked === shouldBlock) continue;
+          const updated = shouldBlock
+            ? {...item, blocked: true, revision: item.revision + 1,
+              events: [...item.events, {kind: 'block', at: active, slot: spec.id}]}
+            : {...item, blocked: false};
+          append.run(updated.key, JSON.stringify(updated));
+        }
+        page = {slot: spec.id, start: spec.start, end: spec.end, limit: spec.limit,
+          origin: {start: origin.start, end: origin.end, limit: origin.limit},
+          checked, blocked: blockedCount, now: active};
       } else {
         const all = tickets();
         let record;
@@ -92,8 +123,11 @@ export function visits(path) {
     brief: (id, target, from, through) => brief(id, target, tickets(), now(), from, through),
     alternatives: request => alternatives(tickets(), now(), request),
     arrival: key => {
+      const held = tickets();
       const record = present(ticket(key), now());
-      return {ticket: record, arrival: arrival(record, queue(record.place.id, tickets(), record.now))};
+      return {ticket: record,
+        arrival: arrival(record, queue(record.place.id, held, record.now),
+          checkInCount(held, record.slot), effectiveOccupancy(held, record.slot, record.now))};
     },
     printable: key => {
       const record = ticket(key);

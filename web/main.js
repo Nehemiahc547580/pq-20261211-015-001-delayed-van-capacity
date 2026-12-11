@@ -40,7 +40,7 @@ async function confirm() {
   try {
     const output = await operate(op.operation, op.id, op.input);
     pending = null;
-    if (op.operation === 'advance') await board();
+    if (op.operation === 'advance' || op.operation === 'adjust') await board();
     if (!op.signal.aborted) await op.accept(output);
     show(output.reused ? '已找回原办理结果。' : '办理已确认。');
     return true;
@@ -58,7 +58,6 @@ async function confirm() {
     busy = false;
   }
 }
-
 function send(signal, operation, input, accept, refuse) {
   if (signal.aborted || pending || busy) return false;
   pending = {signal, operation, input, accept, refuse, id: crypto.randomUUID()};
